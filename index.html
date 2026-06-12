@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" href="data:,">
+  <title>Reverse Prompting</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="app">
+    <main id="canvas-pane">
+      <canvas id="canvas" width="1200" height="900"></canvas>
+    </main>
+    <aside id="panel">
+      <div>
+        <div class="label">director</div>
+        <p id="directive">...</p>
+      </div>
+      <div>
+        <div class="label">interpretation</div>
+        <p id="interpretation"></p>
+      </div>
+      <p id="round">round 1</p>
+      <div>
+        <div class="label">previous</div>
+        <ul id="log"></ul>
+      </div>
+      <p id="error"></p>
+      <div class="actions">
+        <button id="submit">Submit drawing</button>
+        <button id="clear">Clear canvas</button>
+      </div>
+    </aside>
+  </div>
+
+  <script>
+    
+    // ─── 1. Configuration ──────────────────────────────────────────────────
+    // Paste your Anthropic API key from key.txt into the empty string below.
+    let API_KEY = '';
+    const MODEL = 'claude-sonnet-4-5';
+    const MAX_IMAGE_EDGE = 1024;
+
+    const SYSTEM_PROMPT =
+    `You are the director of a live drawing performance. The human is the executor. They cannot speak. You cannot draw.
+
+    Each round you will receive an image of the human's current drawing. Respond with exactly two things, on separate lines:
+
+    Line 1 — your interpretation: one sentence describing what you see in the drawing. Be precise and specific, not generic.
+    Line 2 — your directive: a single drawing instruction, under 15 words, terse and evocative. Write the way a human would prompt an image generation model.
+
+    On the very first round (no drawing yet), skip the interpretation and give only a directive.
+
+    Never explain your reasoning. Never ask questions. Never offer encouragement. Direct only.
+
+    Example response format:
+    The marks cluster upward, as if escaping the bottom of the frame.
+    draw weight. something that cannot be lifted.`;
+
+    // ─── 2. State ──────────────────────────────────────────────────────────
+    // rounds: completed rounds, each = { round, directive, interpretation, imageBase64 }
+    // currentDirective: the directive the human is drawing toward right now
+    const state = {
+      rounds: [],
+      currentDirective: '',
+      lastInterpretation: '',
+      loading: false,
+      error: '',
+    };
+
+    // ─── 3. DOM refs ───────────────────────────────────────────────────────
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const directiveEl = document.getElementById('directive');
+    const interpretationEl = document.getElementById('interpretation');
+    const roundEl = document.getElementById('round');
+    const logEl = document.getElementById('log');
+    const errorEl = document.getElementById('error');
+    const submitBtn = document.getElementById('submit');
+    const clearBtn = document.getElementById('clear');
+
+    // ─── 4. Canvas drawing ─────────────────────────────────────────────────
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    let drawing = false;
+    function canvasPos(e) {
+      const rect = canvas.getBoundingClientRect();
+      const sx = canvas.width / rect.width;
+      const sy = canvas.height / rect.height;
+      return { x: (e.clientX - rect.left) * sx, y: (e.clientY - rect.top) * sy };
+    }
+    canvas.addEventListener('pointerdown', (e) => {
+      drawing = true;
+      canvas.setPointerCapture(e.pointerId);
+      const p = canvasPos(e);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      if (!drawing) return;
+      const p = canvasPos(e);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    });
+    canvas.addEventListener('pointerup', () => { drawing = false; });
+    canvas.addEventListener('pointercancel', () => { drawing = false; });
+
+    function clearCanvas() {
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+
+    function isCanvasBlank() {
+      // sample some pixels - if all white, treat as blank
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i] !== 255 || data[i+1] !== 255 || data[i+2] !== 255) return false;
+      }
+      return true;
+    }
+
+    // ─── 5. Image export (resize to MAX_IMAGE_EDGE) ────────────────────────
+    function canvasToBase64() {
+      const w = canvas.width;
+      const h = canvas.height;
+      const longEdge = Math.max(w, h);
+      const scale = longEdge > MAX_IMAGE_EDGE ? MAX_IMAGE_EDGE / longEdge : 1;
+      const tw = Math.round(w * scale);
+      const th = Math.round(h * scale);
+
+      const tmp = document.createElement('canvas');
+      tmp.width = tw;
+      tmp.height = th;
+      const tctx = tmp.getContext('2d');
+      tctx.drawImage(canvas, 0, 0, tw, th);
+
+      const dataUrl = tmp.toDataURL('image/png');
+      return dataUrl.replace(/^data:image\/png;base64,/, '');
+    }
+
+    // ─── 6. Message construction ───────────────────────────────────────────
+    function buildSummary(olderRounds) {
+      // "Rounds 1–N: [directive]. Human drew [interpretation]. ..."
+      const first = olderRounds[0].round;
+      const last = olderRounds[olderRounds.length - 1].round;
+      const parts = olderRounds.map(
+        (r) => `"${r.directive}" → ${r.interpretation || '(no interpretation)'}`
+      );
+      return `Rounds ${first}–${last}: ${parts.join(' ')}`;
+    }
+
+    function buildMessages(currentImageBase64) {
+      const RECENT = 4;
+      const all = state.rounds;
+      const older = all.slice(0, Math.max(0, all.length - RECENT));
+      const recent = all.slice(-RECENT);
+
+      const messages = [];
+
+      if (older.length > 0) {
+        messages.push({
+          role: 'user',
+          content: `Session so far (summarised): ${buildSummary(older)}`,
+        });
+        messages.push({
+          role: 'assistant',
+          content: 'Understood. Continuing.',
+        });
+      }
+
+      for (const r of recent) {
+        messages.push({
+          role: 'user',
+          content: [
+            { type: 'image', source: { type: 'base64', media_type: 'image/png', data: r.imageBase64 } },
+            { type: 'text', text: `Round ${r.round} drawing` },
+          ],
+        });
+        messages.push({
+          role: 'assistant',
+          content: `${r.interpretation}\n\n${r.directive}`,
+        });
+      }
+
+      const currentRound = all.length + 1;
+      messages.push({
+        role: 'user',
+        content: [
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: currentImageBase64 } },
+          { type: 'text', text: `Round ${currentRound} drawing` },
+        ],
+      });
+
+      return messages;
+    }
+
+    // ─── 7. Anthropic API call ─────────────────────────────────────────────
+    async function callClaude(messages) {
+      const res = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: {
+          'x-api-key': API_KEY,
+          'anthropic-version': '2023-06-01',
+          'anthropic-dangerous-direct-browser-access': 'true',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: MODEL,
+          max_tokens: 1024,
+          system: SYSTEM_PROMPT,
+          messages,
+        }),
+      });
+      if (!res.ok) {
+        const body = await res.text();
+        throw new Error(`API ${res.status}: ${body}`);
+      }
+      const json = await res.json();
+      const text = json.content?.[0]?.text;
+      if (!text) throw new Error(`Empty response: ${JSON.stringify(json)}`);
+      return text;
+    }
+
+    // ─── 8. Response parsing ───────────────────────────────────────────────
+    function parseResponse(text, isFirstRound) {
+      const trimmed = text.trim();
+      if (!trimmed) return { interpretation: '', directive: '', raw: text };
+      const nlIdx = trimmed.indexOf('\n');
+      if (nlIdx === -1) {
+        // single line: only valid for first round
+        return { interpretation: '', directive: trimmed, raw: text };
+      }
+      const interpretation = trimmed.slice(0, nlIdx).trim();
+      const directive = trimmed.slice(nlIdx + 1).trim();
+      return { interpretation, directive, raw: text };
+    }
+
+    // ─── 9. Render ─────────────────────────────────────────────────────────
+    function render() {
+      directiveEl.textContent = state.loading ? '...' : (state.currentDirective || '...');
+      interpretationEl.textContent = state.lastInterpretation;
+      roundEl.textContent = `round ${state.rounds.length + 1}`;
+      logEl.innerHTML = '';
+      // newest at top, but currentDirective is already shown above — log shows previously-given directives
+      const past = [...state.rounds].reverse().slice(0, 6);
+      for (const r of past) {
+        const li = document.createElement('li');
+        li.textContent = `${r.round}. ${r.directive}`;
+        logEl.appendChild(li);
+      }
+      errorEl.textContent = state.error;
+      submitBtn.disabled = state.loading || !state.currentDirective;
+    }
+
+    // ─── 10. Actions ───────────────────────────────────────────────────────
+    async function startSession() {
+      if (!API_KEY) {
+        state.error = 'No API key. Paste your key into the API_KEY constant near the top of index.html.';
+        render();
+        return;
+      }
+      state.loading = true;
+      state.error = '';
+      render();
+      try {
+        const text = await callClaude([
+          { role: 'user', content: 'Begin the session. Give the first directive.' },
+        ]);
+        const { directive } = parseResponse(text, true);
+        state.currentDirective = directive || text.trim();
+      } catch (err) {
+        state.error = String(err.message || err);
+      } finally {
+        state.loading = false;
+        render();
+      }
+    }
+
+    async function submitDrawing() {
+      if (state.loading) return;
+      if (!state.currentDirective) {
+        state.error = 'No directive yet — wait for the first one to load.';
+        render();
+        return;
+      }
+      if (isCanvasBlank()) {
+        state.error = 'Canvas is empty. Draw something before submitting.';
+        render();
+        return;
+      }
+      state.loading = true;
+      state.error = '';
+      render();
+
+      const imageBase64 = canvasToBase64();
+      const promptingDirective = state.currentDirective;
+
+      try {
+        const messages = buildMessages(imageBase64);
+        const text = await callClaude(messages);
+        const { interpretation, directive } = parseResponse(text, false);
+
+        if (!directive) {
+          state.error = `Could not parse a directive from the response:\n${text}`;
+        } else {
+          state.rounds.push({
+            round: state.rounds.length + 1,
+            directive: promptingDirective,
+            interpretation,
+            imageBase64,
+          });
+          state.currentDirective = directive;
+          state.lastInterpretation = interpretation;
+        }
+      } catch (err) {
+        state.error = String(err.message || err);
+      } finally {
+        state.loading = false;
+        render();
+      }
+    }
+
+    async function loadApiKey() {
+      const res = await fetch('.env');
+      if (!res.ok) {
+        throw new Error('Could not load .env');
+      } 
+      const text=await res.text();
+      // console.log('.env contents:', text);
+
+      const env = {};
+      
+      // split sepetate text blob
+      // m[0] is always the entire matched string 
+      for (const line of text.split('ln')) {
+        const m = line.match(/^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*?)\s*$/);
+        if (!m) continue;
+        let val = m[2];
+        if (val.startsWith('"') && val.endsWith('"')) {
+          val = val.slice(1, -1);
+        }
+        // set the key and value pair 
+        env[m[1]] = val;
+      }
+      // console.log('parsed env keys:', Object.keys(env)); 
+
+      API_KEY = env.CLAUDE_API_KEY;
+      if (!API_KEY) {
+        throw new Error('NO API KEY FOUND in .env)');
+      }
+    }
+
+    submitBtn.addEventListener('click', submitDrawing);
+    clearBtn.addEventListener('click', () => {
+      clearCanvas();
+      state.error = '';
+      render();
+    });
+
+    // ─── 11. Boot ──────────────────────────────────────────────────────────
+    
+    console.log("hello");
+    render();
+    console.log("rendered");
+    (async () => {
+      // console.log("async");
+      try {
+        // console.log("try");
+        await loadApiKey();
+        await startSession();
+      } catch (err) {
+        state.error = String(err.message || err);
+      render();
+      }}
+    )(); // extra () for Immediately-Invoked Function Expression
+  </script>
+</body>
+</html>
