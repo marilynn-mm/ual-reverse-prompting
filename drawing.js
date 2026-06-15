@@ -1,6 +1,10 @@
+// ALL LOGIS FOR DRAWING TOOLS AND CANVAS ELEMENTS 
+// exports submitBtn, clearBtn, canvasToBase64, clearCanvas to prompting.js
 // Reference: https://www.geeksforgeeks.org/javascript/build-a-drawing-app-using-javascript/
 
-// DOM refs... saving the html elements as elements to be referenced
+
+
+// === DOM refs === 
 const canvas = document.getElementById('canvas');
 const ctx = canvas.getContext('2d');
 const directiveEl = document.getElementById('directive');
@@ -8,8 +12,6 @@ const interpretationEl = document.getElementById('interpretation');
 const roundEl = document.getElementById('round');
 const logEl = document.getElementById('log');
 const errorEl = document.getElementById('error');
-
-// clickable 
 const submitBtn = document.getElementById('submit');
 const clearBtn = document.getElementById('clear');
 const toolBtns = document.querySelectorAll(".tool");
@@ -20,12 +22,15 @@ const colorPicker = document.querySelector("#color-picker");
 
 
 
-//global variabels wiht default values
+// === GLOBAL VARIABLES === 
+
 let prevMouseX, prevMouseY, snapshot,
     isDrawing = false,
     selectedTool = "brush",
     brushWidth = 5,
     selectedColor = "#000";
+
+// === CANVA CONTROL === 
 
 // setting background 
 const setCanvasBackground = () => {
@@ -53,7 +58,7 @@ function canvasPos(e) {
 }
 
 
-// various draw functions 
+// === DRAW FUNCTIONS === 
 
 const drawRect = (e) => {
     const p = canvasPos(e);
@@ -146,6 +151,9 @@ const drawArrow = (e) => {
     ctx.fill();
 }
 
+
+// === DRAWING ACTION === 
+
 const startDraw = (e) => {
     isDrawing = true;
     const p = canvasPos(e);
@@ -186,12 +194,13 @@ const drawing = (e) => {
     }
 }
 
-// button actions
+// === BUTTON/ACTION CONTROLLERS === 
 
 canvas.addEventListener('pointerdown', startDraw);
 canvas.addEventListener('pointermove', drawing);
 canvas.addEventListener('pointerup', () => { isDrawing = false; });
 canvas.addEventListener('pointercancel', () => { isDrawing = false; });
+canvas.addEventListener('pointerleave', () => { isDrawing = false; });
 
 
 toolBtns.forEach(btn => {
@@ -226,71 +235,17 @@ colorPicker.addEventListener("change", () => {
 });
 
 
-clearBtn.addEventListener("click", () => {
+// === FUNCTIONS === 
+
+
+function clearCanvas() {
     ctx.clearRect(0, 0, canvas.width, canvas.height)
     setCanvasBackground();
-});
-
-
-
-
-// checking by pixel if canvas is blank
-function isCanvasBlank() {
-    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-    for (let i = 0; i < data.length; i += 4) {
-    if (data[i] !== 255 || data[i+1] !== 255 || data[i+2] !== 255) return false;
-    }
-    return true;
-}
-
-
-// Claude Code generated
-function canvasToBase64() {
-    const w = canvas.width;
-    const h = canvas.height;
-    const longEdge = Math.max(w, h);
-    const scale = longEdge > MAX_IMAGE_EDGE ? MAX_IMAGE_EDGE / longEdge : 1;
-    const tw = Math.round(w * scale);
-    const th = Math.round(h * scale);
-
-    const tmp = document.createElement('canvas');
-    tmp.width = tw;
-    tmp.height = th;
-    const tctx = tmp.getContext('2d');
-    tctx.drawImage(canvas, 0, 0, tw, th);
-
-    const dataUrl = tmp.toDataURL('image/png');
-    return dataUrl.replace(/^data:image\/png;base64,/, '');
 }
 
 
 
 
 
-// button actions 
-// submitBtn.addEventListener('click', submitDrawing);
-// clearBtn.addEventListener('click', () => {
-//     clearCanvas();
-//     state.error = '';
-//     render();
-// });
-
-
-// console.log("hello");
-// render();
-// console.log("rendered");
-// (async () => {
-//     // console.log("async");
-//     try {
-//     // console.log("try");
-//     await loadApiKey();
-//     await startSession();
-//     } catch (err) {
-//     state.error = String(err.message || err);
-//     render();
-//     }}
-// )();
-
-
-
+export { submitBtn, clearBtn, clearCanvas, canvas };
 
