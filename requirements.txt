@@ -1,0 +1,9 @@
+torch
+torchvision
+openai-clip
+datasets<4.0
+pillow
+numpy
+scikit-learn
+matplotlib
+
