@@ -23,6 +23,10 @@ dist-ssr
 *.sln
 *.sw?
 
+CLAUDE.md
+reverse-prompting-spec.md
+process.md 
+
 .env
 future-src
 references

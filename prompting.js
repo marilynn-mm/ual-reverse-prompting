@@ -362,9 +362,32 @@ async function submitDrawing() {
     // parse response 
     const { interpretation, directive } = parseResponse(response, false);
 
-    // send to visualize semantic garden 
+    // send to visualize semantic garden
+    // POSTs the canvas to flask_server.py /embed and shows the returned PNG.
+    // Wrapped in its own try so Flask being down doesn't break the Claude round.
+    try {
+      const blob = await new Promise(r => canvas.toBlob(r, "image/png"));
+      const formData = new FormData();
+      formData.append("image", blob, "drawing.png");
+      const flaskRes = await fetch("http://localhost:5050/embed", {
+        method: "POST",
+        body: formData,
+      });
+      if (flaskRes.ok) {
+        const pngBlob = await flaskRes.blob();
+        const mapImg  = document.getElementById("semantic-map");
+        if (mapImg) {
+          mapImg.src = URL.createObjectURL(pngBlob);
+          mapImg.style.display = "block";
+        }
+      } else {
+        console.warn("Flask /embed returned", flaskRes.status);
+      }
+    } catch (err) {
+      console.warn("Flask server unreachable, skipping semantic map:", err);
+    }
 
-    // error catching 
+    // error catching
     if (!directive) {
       state.error = `Could not parse a directive from the response:\n${response}`;
     } else {
